@@ -8,12 +8,14 @@ validation, and migration from the old config.py format.
 import sys
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Optional, Any
 from dataclasses import dataclass, asdict, field, fields
 from typing import List
 
 from app_logging import get_logger
+from safe_write import write_bytes_atomic, write_json_atomic
 
 LOG = get_logger("config")
 
@@ -169,6 +171,12 @@ def _known_fields(config_class, data: dict) -> dict:
     return {key: value for key, value in data.items() if key in valid}
 
 
+# What reading an unusable settings file raises: bad UTF-8 or JSON (both
+# ValueError), or a section of the wrong type (TypeError/AttributeError from
+# from_dict).
+_UNREADABLE = (ValueError, TypeError, AttributeError)
+
+
 class ConfigManager:
     """
     Manages application configuration.
@@ -178,6 +186,12 @@ class ConfigManager:
 
     DEFAULT_CONFIG_FILE = "config/app_config.json"
 
+    # The last settings file that loaded cleanly, refreshed at every load. It's
+    # what load_from_file falls back to if the main file is ever found damaged.
+    BACKUP_SUFFIX = ".bak"
+
+    _SECTIONS = ("camera", "schedule", "capture", "ui", "astro_schedule", "remote_api")
+
     def __init__(self):
         """Initialize with default configuration."""
         self.camera = CameraConfig()
@@ -186,6 +200,9 @@ class ConfigManager:
         self.ui = UIConfig()
         self.astro_schedule = AstroScheduleConfig()
         self.remote_api = RemoteApiConfig()
+        # Set by load_from_file when the settings file was damaged: what happened,
+        # in words for the Activity Log. None after a normal load.
+        self.load_warning: Optional[str] = None
 
     def to_dict(self) -> dict:
         """
@@ -261,11 +278,10 @@ class ConfigManager:
             filepath = str(config_path)
 
         try:
-            # Explicit UTF-8 (no BOM): the default encoding is the system locale,
-            # which mangles non-ASCII paths - e.g. an output folder under an
-            # accented user name.
-            with open(filepath, 'w', encoding='utf-8') as f:
-                json.dump(self.to_dict(), f, indent=2)
+            # Crash-safe: a plain open(..., 'w') empties the file first, and a power
+            # cut a moment later left it blank - the next start then reset every
+            # setting. Written as UTF-8 with no BOM.
+            write_json_atomic(filepath, self.to_dict())
 
             LOG.debug("configuration saved to %s", filepath)
             return True, f"Configuration saved to {filepath}"
@@ -278,38 +294,116 @@ class ConfigManager:
         """
         Load configuration from JSON file.
 
+        A file that loads is copied to "<name>.bak". A file that can't be read as
+        settings (left empty by a power cut while an older version saved it, or
+        broken by a hand edit) isn't left for the next save to overwrite with
+        defaults. It's kept as "<name>.damaged-<time>" and the .bak copy is
+        loaded instead. `load_warning` then says what happened.
+
         Args:
             filepath: Path to load from (uses default if None)
 
         Returns:
-            Tuple of (success: bool, message: str)
+            Tuple of (success: bool, message: str). True after restoring the
+            backup, too.
         """
+        self.load_warning = None
         if filepath is None:
             filepath = str(get_config_path())
+        path = Path(filepath)
 
-        if not os.path.exists(filepath):
+        if not path.exists():
             return False, f"Configuration file not found: {filepath}"
 
         try:
-            # utf-8-sig, not the locale default: hand-editing this file in Notepad
-            # or writing it from PowerShell adds a UTF-8 BOM, which json.load then
-            # chokes on. That failure is silent and total - the app falls back to
-            # defaults and every setting (camera, output folders, API port) appears
-            # to reset itself. utf-8-sig transparently strips a BOM if present.
-            with open(filepath, 'r', encoding='utf-8-sig') as f:
-                config_dict = json.load(f)
-
-            self.from_dict(config_dict)
-            LOG.debug("configuration loaded from %s (sections: %s)",
-                      filepath, sorted(config_dict.keys()))
-            return True, f"Configuration loaded from {filepath}"
-
-        except json.JSONDecodeError as e:
-            LOG.warning("configuration load from %s failed - invalid JSON: %s", filepath, e)
-            return False, f"Invalid JSON in configuration file: {str(e)}"
-        except Exception as e:
+            raw = path.read_bytes()
+        except OSError as e:
             LOG.warning("configuration load from %s failed: %s", filepath, e)
             return False, f"Failed to load configuration: {str(e)}"
+
+        try:
+            loaded, sections = self._parse(raw)
+        except _UNREADABLE as e:
+            return self._recover(path, e)
+
+        self._adopt(loaded)
+        LOG.debug("configuration loaded from %s (sections: %s)", filepath, sections)
+        self._refresh_backup(path, raw)
+        return True, f"Configuration loaded from {filepath}"
+
+    @classmethod
+    def _parse(cls, raw: bytes) -> tuple['ConfigManager', list[str]]:
+        """Settings from a file's bytes, in a new manager. Raises an _UNREADABLE error."""
+        # utf-8-sig, not the locale default: hand-editing this file in Notepad or
+        # writing it from PowerShell adds a UTF-8 BOM, which json then chokes on.
+        # utf-8-sig strips a BOM if there is one.
+        config_dict = json.loads(raw.decode("utf-8-sig"))
+        if not isinstance(config_dict, dict):
+            raise ValueError("expected a JSON object")
+        loaded = cls()
+        loaded.from_dict(config_dict)  # a wrong-typed section raises here
+        return loaded, sorted(config_dict.keys())
+
+    def _adopt(self, other: 'ConfigManager'):
+        """Take every section from `other`. A failed load never half-applies."""
+        for name in self._SECTIONS:
+            setattr(self, name, getattr(other, name))
+
+    def _recover(self, path: Path, error: Exception) -> tuple[bool, str]:
+        """Set a damaged settings file aside and load the backup copy instead."""
+        LOG.warning("configuration file %s can't be read: %s", path, error)
+        kept = self._set_aside(path)
+        kept_note = (f" The damaged file was kept as {kept.name}." if kept else "")
+        problem = ("The settings file couldn't be read. It was damaged, most likely "
+                   "by a power cut while it was being saved.")
+
+        backup = path.with_name(path.name + self.BACKUP_SUFFIX)
+        try:
+            raw = backup.read_bytes()
+            loaded, _ = self._parse(raw)
+        except FileNotFoundError:
+            loaded = None
+        except (OSError, *_UNREADABLE) as e:
+            LOG.warning("settings backup %s can't be used either: %s", backup, e)
+            loaded = None
+
+        if loaded is None:
+            self.load_warning = (f"{problem} There's no usable backup of it, so "
+                                 f"every setting is back to its default.{kept_note}")
+            return False, self.load_warning
+
+        self._adopt(loaded)
+        # Put the good copy back now, so the main file is whole again even if the
+        # app never gets as far as its next save.
+        try:
+            write_bytes_atomic(path, raw)
+        except OSError as e:
+            LOG.warning("could not restore %s from %s: %s", path, backup, e)
+        self.load_warning = (f"{problem} Restored the settings from the last time the "
+                             f"app started; any change made after that needs "
+                             f"redoing.{kept_note}")
+        return True, self.load_warning
+
+    @staticmethod
+    def _set_aside(path: Path) -> Optional[Path]:
+        """Rename a damaged file out of the way, so no save overwrites it."""
+        target = path.with_name(f"{path.name}.damaged-{datetime.now():%Y%m%d-%H%M%S}")
+        try:
+            os.replace(path, target)
+            return target
+        except OSError as e:
+            LOG.warning("could not keep the damaged file %s aside: %s", path, e)
+            return None
+
+    def _refresh_backup(self, path: Path, raw: bytes):
+        """Copy a file that just loaded to <name>.bak, if the copy differs."""
+        backup = path.with_name(path.name + self.BACKUP_SUFFIX)
+        try:
+            if backup.exists() and backup.read_bytes() == raw:
+                return
+            write_bytes_atomic(backup, raw)
+        except OSError as e:
+            LOG.warning("could not update the settings backup %s: %s", backup, e)
 
     def migrate_from_old_config(self) -> tuple[bool, str]:
         """

@@ -217,6 +217,9 @@ class RTSPTimelapseGUI:
         if file_logging_error:
             self.log_message("WARNING", f"Could not enable file logging: {file_logging_error}")
             self.integrations_panel.sync_file_logging_enabled(False)
+        # A damaged settings file (e.g. after a power cut) was set aside at load.
+        if self.config_manager.load_warning:
+            self.log_message("WARNING", self.config_manager.load_warning)
 
         # Update status initially
         self.update_status()

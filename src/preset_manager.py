@@ -12,6 +12,7 @@ from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, asdict
 
 from app_logging import get_logger
+from safe_write import write_json_atomic
 
 LOG = get_logger("presets")
 
@@ -309,9 +310,8 @@ class PresetManager:
             for name, settings in self.custom_presets.items():
                 data[name] = settings.to_dict()
 
-            # Save to file
-            with open(self.presets_file, 'w') as f:
-                json.dump(data, f, indent=2)
+            # Crash-safe, so a power cut mid-save can't leave the file empty.
+            write_json_atomic(self.presets_file, data)
 
             LOG.debug("saved %d custom preset(s) to %s",
                       len(self.custom_presets), self.presets_file)
