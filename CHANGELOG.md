@@ -12,6 +12,13 @@ All notable changes to this project are documented in this file.
   …%06d.jpg". The automatic video after a session failed the same way if the selected preset had
   the box unticked and there were no session events to draw. Now the export makes the numbered
   copies whenever the frames aren't already named that way, and says so in the export log.
+- **The camera no longer becomes "unreachable" after the app has run for days.** The exe unpacks
+  itself into Windows' temp folder at start, and some of those files are only used later. One is
+  the video plugin needed to connect to the camera. Windows Storage Sense ("delete temporary
+  files that my apps aren't using", which runs when disk space is low) deleted them from a running
+  app. Every camera connection after that failed instantly with "Camera unreachable" until the app
+  was restarted. The app now keeps all its unpacked files open while it runs, so temp cleaners
+  can't delete them. Windows still removes the folder as usual when the app exits.
 
 ## [3.8.0] - 2026-11-07
 

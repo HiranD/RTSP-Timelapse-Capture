@@ -24,6 +24,7 @@ a = Analysis(
         'scheduling_tooltips',
         'remote_api',
         'camera_discovery',
+        'unpacked_files',
         # pystray is loaded via importlib.import_module() (dynamic), which
         # PyInstaller's static analysis can't see. hook-pystray then bundles
         # the platform backend (pystray._win32 on Windows).

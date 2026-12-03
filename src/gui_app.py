@@ -84,6 +84,7 @@ from capture_history import get_capture_history
 from remote_api import RemoteControlServer
 from event_log import EventLog
 import startup_manager
+from unpacked_files import protect_unpacked_files
 
 # App version reported by the remote API's /health endpoint. Keep in sync with
 # src/__init__.py / version_info.txt on release.
@@ -204,6 +205,9 @@ class RTSPTimelapseGUI:
             ok, err = self._set_file_logging(True)
             if not ok:
                 file_logging_error = err
+
+        # Started once file logging is on, so its result reaches the log file.
+        protect_unpacked_files()
 
         # Build GUI
         self.create_widgets()
