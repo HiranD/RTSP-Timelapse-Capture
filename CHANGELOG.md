@@ -12,6 +12,14 @@ All notable changes to this project are documented in this file.
   …%06d.jpg". The automatic video after a session failed the same way if the selected preset had
   the box unticked and there were no session events to draw. Now the export makes the numbered
   copies whenever the frames aren't already named that way, and says so in the export log.
+- **A sudden power cut no longer wipes the app's settings.** Settings were saved by emptying
+  `config\app_config.json` and then writing it again. A power cut in the few seconds after a save
+  (the app saves at every start) could leave the file empty, and the next start went back to
+  defaults without saying so. Settings, video export presets and session history are now written
+  to a temporary file first and swapped in only once they're safely on disk. Each start also
+  keeps a copy of the settings as `app_config.json.bak`. If the settings file is ever found
+  damaged, the app sets it aside as `app_config.json.damaged-<time>`, loads the copy instead, and
+  says so in the Activity Log.
 
 ## [3.8.0] - 2026-11-07
 

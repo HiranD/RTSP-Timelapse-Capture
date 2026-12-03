@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any
 
 from app_logging import get_logger
+from safe_write import write_json_atomic
 
 LOG = get_logger("history")
 
@@ -137,8 +138,8 @@ class CaptureHistoryManager:
                              for day_sessions in self.sessions.values()
                              for s in day_sessions]
             }
-            with open(self.history_file, 'w') as f:
-                json.dump(data, f, indent=2)
+            # Crash-safe, so a power cut mid-save can't leave the file empty.
+            write_json_atomic(self.history_file, data)
         except Exception as e:
             LOG.warning("could not save capture history to %s: %s", self.history_file, e)
             print(f"Warning: Could not save capture history: {e}")
