@@ -20,6 +20,13 @@ All notable changes to this project are documented in this file.
   keeps a copy of the settings as `app_config.json.bak`. If the settings file is ever found
   damaged, the app sets it aside as `app_config.json.damaged-<time>`, loads the copy instead, and
   says so in the Activity Log.
+- **The camera no longer becomes "unreachable" after the app has run for days.** The exe unpacks
+  itself into Windows' temp folder at start, and some of those files are only used later. One is
+  the video plugin needed to connect to the camera. Windows Storage Sense ("delete temporary
+  files that my apps aren't using", which runs when disk space is low) deleted them from a running
+  app. Every camera connection after that failed instantly with "Camera unreachable" until the app
+  was restarted. The app now keeps all its unpacked files open while it runs, so temp cleaners
+  can't delete them. Windows still removes the folder as usual when the app exits.
 
 ## [3.8.0] - 2026-11-07
 
